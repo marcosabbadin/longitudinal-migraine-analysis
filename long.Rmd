@@ -1,0 +1,1122 @@
+---
+output:
+  pdf_document: default
+  html_document: default
+---
+prova preprocessing
+
+```{r}
+library(dplyr)
+library(mice)
+library(zoo)
+library(ggplot2)
+```
+
+```{r}
+df <- read.csv("MigraineBaselineVars.csv", sep = ";", stringsAsFactors = FALSE)
+```
+
+```{r}
+df
+```
+
+```{r}
+df <- df %>%
+  mutate(HEIGTH = ifelse(HEIGTH > 3, HEIGTH / 100, HEIGTH)) %>%
+  mutate(
+    BMI_calc = WEIGTH / (HEIGTH^2),
+    # Se il BMI originale manca, usiamo quello calcolato
+    BMI_final = ifelse(is.na(BMI), round(BMI_calc, 2), BMI)
+  )
+```
+
+```{r}
+# Mappatura: 0 = Female, 1 = Male
+df <- df %>%
+  mutate(SEX = case_when(
+    SEX == 1 ~ 0,   # Female diventa 0
+    SEX == 2 ~ 1,   # Male diventa 1
+    TRUE ~ NA_real_
+  ))
+```
+
+```{r}
+df <- df %>%
+  mutate(Psycopathological = case_when(
+    Psycopathological == 0 ~ 0,
+    Psycopathological > 0 ~ 1,
+    TRUE ~ NA_real_
+  ))
+```
+
+
+
+La Strategia Logica per la somma dei farmaci ("Total Failed Preventatives")
+Per rispondere alla tua domanda su come gestire i NULL (NA) quando crei la somma dei fallimenti:
+
+Logica del Calcolo: Dato che i tuoi dati sono già 0 e 1, la somma matematica equivale al conteggio dei fallimenti (es. 1 + 0 + 1 = 2 fallimenti).
+
+Gestione dei NA (Partial vs Total Missingness):
+
+Caso A (Paziente parzialmente compilato): Se un paziente ha Bbloc = 1 e Botulin = NA, assumeremo che il NA sia un "Non riportato/Non fallito". Quindi calcoliamo la somma ignorando i NA (na.rm = TRUE). Somma = 1. È l'approccio standard nelle scale cliniche: contiamo ciò che è positivo.
+
+Caso B (Paziente 119+ "Vuoto"): Se un paziente ha TUTTI i farmaci a NA, la somma non deve fare 0, ma deve rimanere NA. Dire che ha "0 fallimenti" sarebbe falso; semplicemente non abbiamo i dati.
+
+```{r}
+drug_cols <- c("Bbloc", "Caant", "Tricyclic", "Antiepil", 
+               "SSRISNRI", "Antiipnt", "Botulin", "Pizotifene")
+
+calc_failures <- function(x) {
+  if (all(is.na(x))) {
+    return(NA) # Se tutti NA (paziente vuoto) -> NA
+  } else {
+    return(sum(x, na.rm = TRUE)) # Altrimenti conta gli 1
+  }
+}
+
+df$Num_Failed_Drugs <- apply(df[, drug_cols], 1, calc_failures)
+df <- df %>%
+  select(-all_of(drug_cols))
+```
+
+```{r}
+df <- df %>%
+  mutate(
+    # CASO 1: Manca BMI, ho Peso e Altezza -> Calcolo BMI
+    BMI = case_when(
+      is.na(BMI) & !is.na(WEIGTH) & !is.na(HEIGTH) ~ round(WEIGTH / (HEIGTH^2), 2),
+      TRUE ~ BMI # Altrimenti tengo quello che c'è
+    ),
+    
+    # CASO 2: Manca Peso, ho BMI e Altezza -> Calcolo Peso (Formula: P = BMI * H^2)
+    WEIGTH = case_when(
+      is.na(WEIGTH) & !is.na(BMI) & !is.na(HEIGTH) ~ round(BMI * (HEIGTH^2), 1),
+      TRUE ~ WEIGTH
+    ),
+    
+    # CASO 3: Manca Altezza, ho Peso e BMI -> Calcolo Altezza (Formula: H = sqrt(P / BMI))
+    HEIGTH = case_when(
+      is.na(HEIGTH) & !is.na(WEIGTH) & !is.na(BMI) ~ round(sqrt(WEIGTH / BMI), 2),
+      TRUE ~ HEIGTH
+    )
+  )
+```
+
+```{r}
+df <- df %>%
+  mutate(DIAGNOSIS_Severity = case_when(
+    DIAGNOSIS == 3 ~ 1,  # HFEM diventa 1 (meno grave)
+    DIAGNOSIS == 1 ~ 2,  # CM diventa 2
+    DIAGNOSIS == 2 ~ 3,  # MOH diventa 3 (più grave)
+    TRUE ~ NA_real_
+  )) %>%
+  # Sostituiamo la colonna originale con quella ordinata
+  mutate(DIAGNOSIS = DIAGNOSIS_Severity) %>%
+  select(-DIAGNOSIS_Severity)
+```
+
+
+```{r}
+df
+```
+
+```{r}
+binary_vars <- c(
+  "SEX", "Aura", "Hypertension", "Sleep_Disorders",
+       "PREV_T0", "DETOXPRE", "PULSATING",
+       "PAIN_MOVMENT", "FAMILIARITY"
+)
+
+ordinal_vars <- c(
+  "DIAGNOSIS", "SIDE", "T0_SYMPT_TREATMENT"
+)
+
+df[binary_vars]  <- lapply(df[binary_vars], factor)
+df[ordinal_vars] <- lapply(df[ordinal_vars], ordered)
+```
+
+
+```{r}
+df$na_row <- rowMeans(is.na(df))
+df$na_row
+```
+L’analisi della proporzione di missing per soggetto evidenzia due popolazioni distinte:
+(i) soggetti con baseline informativa completa o quasi completa
+(ii) soggetti con oltre il 50% di dati mancanti, suggerendo missing strutturale.
+
+```{r}
+hist(df$na_row, breaks = 20,
+     main = "Proportion of missing values per subject",
+     xlab = "Fraction of missing baseline variables")
+```
+```{r}
+plot(seq_len(nrow(df)), df$na_row,
+     pch = 19, cex = 0.7,
+     xlab = "Subject index",
+     ylab = "Fraction of missing variables",
+     main = "Missingness pattern across subjects")
+
+abline(v = 119, col = "red", lwd = 2, lty = 2)
+```
+
+
+```{r}
+#df_ok  <- df %>% filter(na_row <= 0.4)
+#df_bad <- df %>% filter(na_row > 0.4)
+```
+
+```{r}
+# df_ok
+```
+
+ Aura, Pulsating, Pain_Movement, Side
+
+Sono sintomi episodici, variabili nel tempo e tra attacchi.
+
+Non definiscono uno stadio stabile di malattia.
+
+Non sono deterministici rispetto alla diagnosi.
+
+Non contribuiscono alla modellazione longitudinale né al phenotyping.
+
+ Nella teoria di Tito, l’emicrania non è definita dal singolo sintomo, ma dalla traiettoria e dal burden.
+
+Variabili post-baseline
+
+Suspension, MONTHS_OF_TREAT, TREATMENT_DISC
+
+Dipendono dall’evoluzione del trattamento.
+
+Rappresentano outcome o informazioni future.
+
+Usarle per imputare baseline introdurrebbe information leakage.
+
+ Correttamente escluse dall’imputazione. 
+```{r}
+# 0) IMPORTANT: use the exact column names that exist in df
+# In your data it looks like "Suspension" (capital S), not "SUSPENSION"
+vars_future <- c("Suspension", "MONTHS_OF_TREAT", "TREATMENT_DISC")
+
+# 1) Build the list of variables to keep in the imputation dataset
+#    (baseline covariates + outcomes as variables + future vars kept but blocked)
+vars_mice <- c(
+  "AGE",
+  "SEX",
+  "DIAGNOSIS",
+  "BMI",
+  "Num_Failed_Drugs",
+  "FAMILIARITY",     
+  "Hypertension",
+  "Sleep_Disorders",
+  "PREV_T0",
+  "DETOXPRE",
+  "Psycopathological",       
+  "T0_SYMPT_TREATMENT",
+  "ANTIBODY",        
+  "INT_T0",
+  "GGCEF_T0",
+  vars_future
+)
+
+# 2) Create df_mice containing all needed columns
+df_mice <- df[, vars_mice]
+```
+
+```{r}
+pred <- make.predictorMatrix(df_mice)
+
+# No auto-predizione
+diag(pred) <- 0
+```
+
+```{r}
+# 3) Initialize mice to get default method + predictorMatrix FOR df_mice
+ini  <- mice(df_mice, maxit = 0, print = FALSE)
+meth <- ini$method
+pred <- ini$predictorMatrix
+```
+
+
+```{r}
+# 4) Block future variables:
+#    1) do NOT impute them
+meth[vars_future] <- ""
+#    2) do NOT allow them to predict ANYTHING
+pred[, vars_future] <- 0
+
+# 5) If GGCEF_T0 must be present but not imputed and not used to impute others:
+meth["GGCEF_T0"] <- ""
+pred[, "GGCEF_T0"] <- 0
+```
+
+```{r}
+# continue
+meth[c("AGE", 
+       "BMI", "INT_T0", "Num_Failed_Drugs")] <- "pmm"
+
+# binarie
+meth[c("SEX", "Hypertension", "Sleep_Disorders",
+       "PREV_T0", "DETOXPRE", "FAMILIARITY")] <- "logreg"
+
+# ordinali
+meth[c("DIAGNOSIS", "T0_SYMPT_TREATMENT")] <- "polr"
+
+# no missing → no imputazione
+meth[c("ANTIBODY")] <- ""
+```
+
+```{r}
+# 7) Run mice
+set.seed(123)
+imp <- mice(
+  df_mice,
+  m = 20,
+  maxit = 30,
+  method = meth,
+  predictorMatrix = pred,
+  printFlag = TRUE
+)
+```
+```{r}
+df_view <- complete(imp, 1)
+df_view
+```
+
+
+```{r}
+plot(imp)
+
+densityplot(imp, ~ BMI)
+
+stripplot(imp, pch = 20, cex = 0.6)
+```
+
+```{r}
+fit <- with(
+  imp,
+  lm(GGCEF_T0 ~ AGE + SEX + BMI + DIAGNOSIS +
+       Psycopathological + Num_Failed_Drugs)
+)
+
+pooled <- pool(fit)
+summary(pooled)
+```
+LONGITUDINAL DATAAAAAA!!!!!
+
+```{r}
+longit_data <- read.csv("MigraineLongitudianlVars.csv", sep = ";", stringsAsFactors = FALSE)
+longit_data
+```
+fai analisi di questi dati per mancanze ecc ecc
+
+```{r}
+# 1) Join MONTHS_OF_TREAT from baseline into longitudinal
+longit_joined <- longit_data %>%
+  left_join(df %>% select(SUBJECT_ID, MONTHS_OF_TREAT),
+            by = "SUBJECT_ID")
+longit_joined
+```
+
+```{r}
+# 2) Convert within-cycle month to "absolute month since start"
+#    and keep only rows that are truly observed/possible
+longit_clean <- longit_joined %>%
+  mutate(
+    abs_month = (CYCLE - 1) * 12 + MONTH
+  ) %>%
+  filter(abs_month <= MONTHS_OF_TREAT)
+```
+
+```{r}
+# 2) Convert within-cycle month to "absolute month since start"
+#    and keep only rows that are truly observed/possible
+longit_clean <- longit_joined %>%
+  mutate(
+    abs_month = (CYCLE - 1) * 12 + MONTH
+  ) %>%
+  filter(abs_month <= MONTHS_OF_TREAT)
+longit_clean
+```
+
+
+```{r}
+#View(longit_clean)
+```
+
+
+```{r}
+longit_clean <- longit_clean |>
+  dplyr::arrange(CYCLE, MONTH)
+longit_clean
+```
+
+```{r}
+longit_clean <- longit_clean %>%
+  select(-MONTHS_OF_TREAT, -abs_month)
+longit_clean
+```
+
+
+
+```{r}
+sum(is.na(longit_clean$MMDs))
+sum(is.na(longit_clean$HADSA))
+sum(is.na(longit_clean$HADSD))
+sum(is.na(longit_clean$MIDAS))
+sum(is.na(longit_clean$HIT6))
+```
+vediamo la ragione per cui ci sono valori mancanti, se legato a suspension e tipo di discontinuità
+
+sistema bene questa parte perchè c'è tipo vars_long che avevo cancellato 
+```{r}
+#miss_df <- longit_clean %>%
+#  mutate(across(all_of(vars_long),
+#                ~ ifelse(is.na(.), 1, 0),
+ #               .names = "miss_{.col}"))
+```
+
+```{r}
+#miss_df <- miss_df %>%
+ # left_join(
+  #  df %>%
+   #   select(SUBJECT_ID, Suspension, TREATMENT_DISC),
+    #by = "SUBJECT_ID"
+#  )
+```
+
+```{r}
+#miss_by_susp <- miss_df %>%
+ # group_by(Suspension) %>%
+  #summarise(across(starts_with("miss_"),
+   #                ~ mean(.x) * 100,
+    #               .names = "pct_{.col}"))
+
+#miss_by_susp
+```
+
+```{r}
+#miss_by_reason <- miss_df %>%
+#  filter(Suspension == 1) %>%
+#  group_by(TREATMENT_DISC) %>%
+#  summarise(across(starts_with("miss_"),
+#                  ~ mean(.x) * 100,
+#                   .names = "pct_{.col}"))
+
+#miss_by_reason
+```
+```{r}
+
+```
+
+
+IMPUTATION for my part, the task 1
+
+
+```{r}
+vars_imp <- c(
+  "MMDs", # migraine days (Task 1 only!)
+  "DOSE",
+  "DaysWithCefalea",
+  "GGFAR",
+  "INT",
+  "HIT6",
+  "MIDAS"
+)
+
+# keep only those that actually exist
+vars_imp <- intersect(vars_imp, names(longit_clean))
+vars_imp
+```
+
+
+```{r}
+vars_no_imp <- c(
+  "HADSA",
+  "HADSD",
+  "RED_MMD_VST01"
+)
+```
+
+```{r}
+long_obs <- longit_clean
+```
+
+
+
+```{r}
+long_locf <- longit_clean %>%
+  arrange(SUBJECT_ID, CYCLE, MONTH) %>%
+  group_by(SUBJECT_ID, CYCLE) %>%
+  mutate(
+    across(all_of(vars_imp),
+           ~ na.locf(., na.rm = FALSE))
+  ) %>%
+  ungroup()
+```
+
+```{r}
+long_nocb <- longit_clean %>%
+  arrange(SUBJECT_ID, CYCLE, MONTH) %>%
+  group_by(SUBJECT_ID, CYCLE) %>%
+  mutate(
+    across(all_of(vars_imp),
+           ~ na.locf(., fromLast = TRUE, na.rm = FALSE))
+  ) %>%
+  ungroup()
+```
+
+```{r}
+long_interp <- longit_clean %>%
+  arrange(SUBJECT_ID, CYCLE, MONTH) %>%
+  group_by(SUBJECT_ID, CYCLE) %>%
+  mutate(
+    across(all_of(vars_imp),
+           ~ na.approx(., x = MONTH, na.rm = FALSE))
+  ) %>%
+  ungroup()
+```
+
+```{r}
+
+
+na_count <- function(dat, method_name){
+  tibble(
+    Method = method_name,
+    Variable = vars_imp,
+    N_missing = sapply(vars_imp, function(v) sum(is.na(dat[[v]])))
+  )
+}
+
+na_report <- bind_rows(
+  na_count(long_obs,   "Observed"),
+  na_count(long_locf,  "LOCF"),
+  na_count(long_nocb,  "NOCB"),
+  na_count(long_interp,"Interpolation")
+)
+
+na_report %>%
+  arrange(Variable, Method)
+```
+
+```{r}
+summ_traj <- function(dat, method){
+  dat %>%
+    group_by(CYCLE, MONTH) %>%
+    summarise(
+      mean_MMDs = mean(MMDs, na.rm = TRUE),
+      mean_INT  = mean(INT,  na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    mutate(Method = method)
+}
+
+traj_comp <- bind_rows(
+  summ_traj(long_obs,   "Observed"),
+  summ_traj(long_locf,  "LOCF"),
+  summ_traj(long_nocb,  "NOCB"),
+  summ_traj(long_interp,"Interpolation")
+)
+```
+
+```{r}
+ggplot(traj_comp, aes(x = MONTH, y = mean_MMDs, color = Method)) +
+  geom_line() +
+  geom_point() +
+  facet_wrap(~CYCLE) +
+  labs(
+    title = "Mean MMDs by Month and Cycle – Imputation Comparison",
+    x = "Month within cycle",
+    y = "Mean MMDs"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+ggplot(traj_comp, aes(x = MONTH, y = mean_INT, color = Method)) +
+  geom_line() +
+  geom_point() +
+  facet_wrap(~CYCLE) +
+  labs(
+    title = "Mean Headache Severity (INT) – Imputation Comparison",
+    x = "Month within cycle",
+    y = "Mean INT"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+get_slopes <- function(dat, method){
+  dat %>%
+    group_by(SUBJECT_ID, CYCLE) %>%
+    summarise(
+      slope_mmd = ifelse(
+        sum(!is.na(MMDs)) >= 2,
+        coef(lm(MMDs ~ MONTH))[2],
+        NA_real_
+      ),
+      .groups = "drop"
+    ) %>%
+    mutate(Method = method)
+}
+
+slopes_comp <- bind_rows(
+  get_slopes(long_obs,   "Observed"),
+  get_slopes(long_locf,  "LOCF"),
+  get_slopes(long_nocb,  "NOCB"),
+  get_slopes(long_interp,"Interpolation")
+)
+  
+```
+
+```{r}
+slopes_comp %>%
+  group_by(Method) %>%
+  summarise(
+    mean_slope = mean(slope_mmd, na.rm = TRUE),
+    sd_slope   = sd(slope_mmd, na.rm = TRUE),
+    n = sum(!is.na(slope_mmd))
+  )
+```
+
+```{r}
+ggplot(slopes_comp, aes(x = Method, y = slope_mmd)) +
+  geom_boxplot() +
+  facet_wrap(~CYCLE) +
+  labs(
+    title = "Distribution of MMD slopes by imputation method",
+    y = "Slope (MMDs per month)"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+long_locf
+```
+
+
+
+IMPUTATION FOR TASK 2
+
+```{r}
+vars_imp_2 <- c(
+  "DOSE",
+  "DaysWithCefalea",
+  "GGFAR",
+  "INT",
+  "HIT6",
+  "MIDAS"
+)
+
+# keep only those that actually exist
+vars_imp_2 <- intersect(vars_imp_2, names(longit_clean))
+vars_imp_2
+```
+
+```{r}
+vars_no_imp <- c(
+  "HADSA",
+  "HADSD",
+  "RED_MMD_VST01",
+  "MMDs"
+)
+```
+
+```{r}
+long_obs_t2 <- longit_clean
+```
+
+```{r}
+long_locf_t2 <- longit_clean %>%
+  arrange(SUBJECT_ID, CYCLE, MONTH) %>%
+  group_by(SUBJECT_ID, CYCLE) %>%
+  mutate(
+    across(all_of(vars_imp_2),
+           ~ na.locf(., na.rm = FALSE))
+  ) %>%
+  ungroup()
+```
+
+```{r}
+long_nocb_t2 <- longit_clean %>%
+  arrange(SUBJECT_ID, CYCLE, MONTH) %>%
+  group_by(SUBJECT_ID, CYCLE) %>%
+  mutate(
+    across(all_of(vars_imp_2),
+           ~ na.locf(., fromLast = TRUE, na.rm = FALSE))
+  ) %>%
+  ungroup()
+```
+
+```{r}
+long_interp_t2 <- longit_clean %>%
+  arrange(SUBJECT_ID, CYCLE, MONTH) %>%
+  group_by(SUBJECT_ID, CYCLE) %>%
+  mutate(
+    across(all_of(vars_imp_2),
+           ~ na.approx(., x = MONTH, na.rm = FALSE))
+  ) %>%
+  ungroup()
+```
+
+```{r}
+na_count <- function(dat, method_name){
+  tibble(
+    Method = method_name,
+    Variable = vars_imp_2,
+    N_missing = sapply(vars_imp_2, function(v) sum(is.na(dat[[v]])))
+  )
+}
+
+na_report <- bind_rows(
+  na_count(long_obs_t2,   "Observed"),
+  na_count(long_locf_t2,  "LOCF"),
+  na_count(long_nocb_t2,  "NOCB"),
+  na_count(long_interp_t2,"Interpolation")
+)
+
+na_report %>%
+  arrange(Variable, Method)
+```
+
+
+```{r}
+baseline_list <- complete(imp, action = "all")
+baseline_list <- lapply(
+  baseline_list,
+  function(dat) {
+    dat %>%
+      mutate(SUBJECT_ID = df$SUBJECT_ID) %>%
+      relocate(SUBJECT_ID)
+  }
+)
+```
+
+```{r}
+long_task2_list <- lapply(
+  baseline_list,
+  function(baseline_i) {
+    long_locf_t2 %>%
+      left_join(baseline_i, by = "SUBJECT_ID")
+  }
+)
+```
+
+```{r}
+long_task2_list
+```
+
+```{r}
+#View(long_task2_list[[1]])
+```
+
+```{r}
+vars_long <- c(
+  "CYCLE",
+  "MONTH",
+  "MMDs",
+  "RED_MMD_VST01",
+  "DOSE",
+  "GGFAR",
+  "DaysWithCefalea",
+  "INT",
+  "HADSA",
+  "HADSD",
+  "HIT6",
+  "MIDAS"
+)
+```
+
+```{r}
+data.frame(
+  Variable = vars_long,
+  N_missing = colSums(is.na(long_task2_list[[1]][vars_long])),
+  Pct_missing = colMeans(is.na(long_task2_list[[1]][vars_long])) * 100
+) %>%
+  arrange(desc(Pct_missing))
+```
+
+
+DATASET FOR TASK 3
+
+```{r}
+baseline_t3 <- complete(imp, action = 1)
+
+# Riaggiungi il SUBJECT_ID (se non è già presente)
+baseline_t3 <- baseline_t3 %>%
+  mutate(SUBJECT_ID = df$SUBJECT_ID) %>%
+  relocate(SUBJECT_ID)
+```
+
+```{r}
+long_t3 <- long_locf
+```
+
+```{r}
+long_task3 <- long_t3 %>%
+  left_join(baseline_t3, by = "SUBJECT_ID")
+```
+
+```{r}
+long_task3
+```
+
+
+PROVA TASK 3 CON IL CODICE DEL GAY CON NOMI MODIFICATI  --------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+```{r}
+library(ggplot2)
+library(dplyr)
+
+# 1. Define Phenotypes
+patient_stats <- long_task3 %>%
+  group_by(SUBJECT_ID) %>%
+  summarise(
+    Mean_MMD = mean(MMDs, na.rm = TRUE),
+    Volatility = sd(MMDs, na.rm = TRUE)
+  ) %>%
+  mutate(Phenotype_Base = case_when(
+    Volatility > 10 ~ "Rapid/Fluctuating",
+    Mean_MMD > 20 ~ "Non-Responders",
+    TRUE ~ "Stable Responders"
+  ))
+
+plot_data <- long_task3 %>%
+  left_join(patient_stats %>% select(SUBJECT_ID, Phenotype_Base), by = "SUBJECT_ID")
+
+# --- LOOP TO PLOT WITH DYNAMIC LABELS ---
+for (i in 1:3) {
+  
+  # 1. Filter for Current Cycle
+  cycle_data <- plot_data %>% filter(CYCLE == i)
+  
+  if(nrow(cycle_data) > 0) {
+    
+    # 2. CALCULATE REAL N FOR THIS CYCLE
+    # We create a new label just for this specific graph
+    cycle_counts <- cycle_data %>%
+      group_by(Phenotype_Base) %>%
+      mutate(Real_N = n_distinct(SUBJECT_ID)) %>%
+      ungroup() %>%
+      mutate(Dynamic_Label = paste0(Phenotype_Base, "\n(n=", Real_N, ")"))
+    
+    # Force Order: Stable -> Non -> Rapid
+    # We need to find the exact strings created above to order them
+    labels_unique <- unique(cycle_counts$Dynamic_Label)
+    # Simple trick to sort them by the base name logic
+    ordered_labels <- labels_unique[order(match(sub("\n.*", "", labels_unique), 
+                                                c("Stable Responders", "Non-Responders", "Rapid/Fluctuating")))]
+    cycle_counts$Dynamic_Label <- factor(cycle_counts$Dynamic_Label, levels = ordered_labels)
+
+    # 3. PLOT
+    p <- ggplot(cycle_counts, aes(x = MONTH, y = MMDs, color = Phenotype_Base)) +
+      geom_line(aes(group = SUBJECT_ID), alpha = 0.3, size = 0.5) + 
+      stat_summary(aes(group = Phenotype_Base), fun = mean, geom = "line", size = 1.5) +
+      
+      # Use the DYNAMIC label here
+      facet_wrap(~Dynamic_Label) + 
+      
+      labs(
+        title = paste("Migraine Trajectories - Cycle", i),
+        subtitle = paste("Note the change in patient count (n) due to attrition"),
+        x = "Month",
+        y = "MMDs"
+      ) +
+      theme_minimal() +
+      theme(legend.position = "none", strip.text = element_text(size=11, face="bold"))
+    
+    print(p)
+  }
+}
+
+```
+```{r}
+library(dplyr)
+library(ggplot2)
+
+
+# 2. DEFINE PHENOTYPES (Stable, Non-Responder, Rapid)
+# We analyze the patient's whole history to assign a label
+patient_stats <- long_task3 %>%
+  group_by(SUBJECT_ID) %>%
+  summarise(
+    Mean_MMD = mean(MMDs, na.rm = TRUE),
+    Volatility = sd(MMDs, na.rm = TRUE),
+    
+    # Grab Baseline Characteristics (Task 1 Data)
+    Baseline_MMD = first(MMDs), 
+    Age = first(AGE),              
+    Sex = first(SEX),              
+    BMI = first(BMI)
+  ) %>%
+  mutate(Phenotype_Base = case_when(
+    Volatility > 10 ~ "Rapid/Fluctuating",
+    Mean_MMD > 20 ~ "Non-Responders",
+    TRUE ~ "Stable Responders"
+  ))
+
+# ---------------------------------------------------------
+# PART A: PREDICTION CHECK (The Professor's Question)
+# ---------------------------------------------------------
+
+#  Update the Prediction Check Table
+demographics_table <- patient_stats %>%
+  group_by(Phenotype_Base) %>%
+  summarise(
+    Count = n(),
+    Avg_Age = mean(Age, na.rm = TRUE),
+    Avg_BMI = mean(BMI, na.rm = TRUE),
+    Avg_Starting_Pain = mean(Baseline_MMD, na.rm = TRUE),
+    
+    # FIX: Calculate % based on the number 1 (Assuming 1 = Female)
+    Percent_Female = mean(Sex == 1, na.rm = TRUE) * 100
+  )
+
+print("--- CAN WE PREDICT THE OUTCOME? (Baseline Demographics) ---")
+print(demographics_table)
+
+# ---------------------------------------------------------
+# PART B: THE 3 CYCLE GRAPHS (The Visual Proof)
+# ---------------------------------------------------------
+
+# Merge labels back to main data
+plot_data <- long_task3 %>%
+  left_join(patient_stats %>% select(SUBJECT_ID, Phenotype_Base), by = "SUBJECT_ID")
+
+# Loop to generate the 3 plots
+for (i in 1:3) {
+  
+  cycle_data <- plot_data %>% filter(CYCLE == i)
+  
+  if(nrow(cycle_data) > 0) {
+    
+    # Calculate Real N (Survivors) for the label
+    cycle_counts <- cycle_data %>%
+      group_by(Phenotype_Base) %>%
+      mutate(Real_N = n_distinct(SUBJECT_ID)) %>%
+      ungroup() %>%
+      mutate(Dynamic_Label = paste0(Phenotype_Base, "\n(n=", Real_N, ")"))
+    
+    # Order Labels: Stable -> Non -> Rapid
+    unique_labels <- unique(cycle_counts$Dynamic_Label)
+    target_order <- c("Stable Responders", "Non-Responders", "Rapid/Fluctuating")
+    ordered_labels <- unique_labels[order(match(sub("\n.*", "", unique_labels), target_order))]
+    cycle_counts$Dynamic_Label <- factor(cycle_counts$Dynamic_Label, levels = ordered_labels)
+
+    # Plot
+    p <- ggplot(cycle_counts, aes(x = MONTH, y = MMDs, color = Phenotype_Base)) +
+      geom_line(aes(group = SUBJECT_ID), alpha = 0.3, size = 0.5) + 
+      stat_summary(aes(group = Phenotype_Base), fun = mean, geom = "line", size = 1.5) +
+      facet_wrap(~Dynamic_Label) + 
+      labs(
+        title = paste("Migraine Trajectories - Cycle", i),
+        subtitle = "Attrition Analysis: Note the decreasing 'n' in Non-Responders",
+        x = "Month", y = "MMDs"
+      ) +
+      theme_minimal() +
+      theme(legend.position = "none", strip.text = element_text(size=11, face="bold"))
+    
+    print(p)
+  }
+}
+```
+```{r}
+library(dplyr)
+
+# 1. Use the patient_stats we already created
+# (If you need to re-create it, run the 'patient_stats' block from the previous step)
+
+# 2. Check the breakdown of 0 vs 1 in each group
+gender_analysis <- patient_stats %>%
+  group_by(Phenotype_Base) %>%
+  summarise(
+    Total_Patients = n(),
+    
+    # COUNT the specific numbers
+    Count_Sex_0 = sum(Sex == 0, na.rm = TRUE),
+    Count_Sex_1 = sum(Sex == 1, na.rm = TRUE),
+    
+    # PERCENTAGE breakdown
+    Percent_Sex_0 = round(mean(Sex == 0, na.rm = TRUE) * 100, 1),
+    Percent_Sex_1 = round(mean(Sex == 1, na.rm = TRUE) * 100, 1)
+  )
+
+print("--- GENDER STRATIFICATION (0 vs 1) ---")
+print(gender_analysis)
+```
+```{r}
+library(dplyr)
+library(ggplot2)
+
+
+# 2. Prepare Data
+gender_data <- long_task3 %>%
+  group_by(SUBJECT_ID) %>%
+  mutate(
+    Sex_Label = ifelse(first(SEX) == 0, "Female (Sex=0)", "Male (Sex=1)")
+  ) %>%
+  ungroup()
+
+# 3. Calculate the "Average Year"
+# By grouping ONLY by Sex and MONTH (and ignoring Cycle), 
+# we average the performance of Year 1, 2, and 3 together.
+gender_avg_year <- gender_data %>%
+  group_by(Sex_Label, MONTH) %>%
+  summarise(
+    Avg_MMD = mean(MMDs, na.rm = TRUE),
+    Patient_Count = n_distinct(SUBJECT_ID)
+  )
+
+# 4. PLOT: The Average Annual Trajectory
+ggplot(gender_avg_year, aes(x = MONTH, y = Avg_MMD, color = Sex_Label)) +
+  geom_line(size = 1.5) +
+  geom_point(size = 3) +
+  
+  # Add scale for exactly 12 months
+  scale_x_continuous(breaks = 1:12) +
+  
+  labs(
+    title = "Gender Analysis: Average Annual Response",
+    subtitle = "Averaged trajectory across all 3 treatment cycles (Months 1-12)",
+    x = "Treatment Month",
+    y = "Average Migraine Days (MMDs)",
+    color = "Gender"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+```{r}
+library(dplyr)
+library(ggplot2)
+
+
+# 2. Create BMI Categories based on Baseline Data
+bmi_data <- long_task3 %>%
+  group_by(SUBJECT_ID) %>%
+  mutate(
+    Baseline_BMI = first(BMI),
+    BMI_Category = case_when(
+      Baseline_BMI < 25 ~ "Normal Weight (<25)",
+      Baseline_BMI >= 25 & Baseline_BMI < 30 ~ "Overweight (25-30)",
+      Baseline_BMI >= 30 ~ "Obese (>30)",
+      TRUE ~ "Unknown"
+    )
+  ) %>%
+  ungroup() %>%
+  filter(BMI_Category != "Unknown")
+
+# 3. Calculate Average Trajectory for each BMI Group
+bmi_summary <- bmi_data %>%
+  group_by(BMI_Category, MONTH) %>%
+  summarise(
+    Avg_MMD = mean(MMDs, na.rm = TRUE),
+    Patient_Count = n_distinct(SUBJECT_ID)
+  )
+
+# 4. PLOT: BMI Impact on Treatment Response
+ggplot(bmi_summary, aes(x = MONTH, y = Avg_MMD, color = BMI_Category)) +
+  geom_smooth(se = FALSE, size = 1.5, method = "loess") + # Smoothed line to see the trend clearly
+  geom_point(alpha = 0.3) +
+  
+  labs(
+    title = "Impact of Body Mass Index (BMI) on Treatment",
+    subtitle = "Does Obesity blunt the effect of the medication?",
+    x = "Treatment Month (1-36)",
+    y = "Average Migraine Days (MMDs)",
+    color = "BMI Group"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+
+# 5. HARD NUMBERS: Success Rate by BMI
+bmi_scorecard <- bmi_data %>%
+  group_by(BMI_Category) %>%
+  summarise(
+    Total_Patients = n_distinct(SUBJECT_ID),
+    Start_Pain = mean(head(MMDs, 1), na.rm = TRUE),
+    End_Pain = mean(tail(MMDs, 1), na.rm = TRUE),
+    # Success defined as <50% reduction
+    Success_Rate = mean(tail(MMDs, 1) < (head(MMDs, 1) * 0.5), na.rm = TRUE) * 100
+  )
+
+print("--- BMI IMPACT SCORECARD ---")
+print(bmi_scorecard)
+```
+
+```{r}
+binned_trajectories <- long_task3 %>%
+  group_by(SUBJECT_ID, CYCLE) %>%
+  summarise(
+    # Value abstraction
+    mean_mmd = mean(MMDs, na.rm = TRUE),
+    
+    # Volatility
+    volatility = sd(MMDs, na.rm = TRUE),
+    
+    # Trend abstraction within cycle
+    trend_slope = ifelse(
+      sum(!is.na(MMDs)) > 1,
+      coef(lm(MMDs ~ MONTH))[2],
+      0
+    ),
+    
+    .groups = "drop"
+  )
+
+```
+
+```{r}
+temporal_abstractions <- binned_trajectories %>%
+  mutate(
+    # Burden abstraction
+    burden_state = case_when(
+      mean_mmd <= 5  ~ "Low Burden",
+      mean_mmd <= 15 ~ "Moderate Burden",
+      TRUE           ~ "High Burden"
+    ),
+    
+    # Trend abstraction
+    progression_trend = case_when(
+      trend_slope < -0.5 ~ "Improving",
+      trend_slope >  0.5 ~ "Worsening",
+      TRUE               ~ "Stable"
+    ),
+    
+    # Higher-level clinical state
+    clinical_phenotype = paste(burden_state, progression_trend, sep = " - ")
+  )
+
+```
+
+```{r}
+abstraction_journey <- temporal_abstractions %>%
+  select(SUBJECT_ID, CYCLE, clinical_phenotype) %>%
+  pivot_wider(
+    names_from = CYCLE,
+    values_from = clinical_phenotype,
+    names_prefix = "Cycle_"
+  )
+
+head(abstraction_journey)
+
+```
+
+```{r}
+ggplot(temporal_abstractions, aes(x = factor(CYCLE), fill = burden_state)) +
+  geom_bar(position = "fill") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(
+    title = "Distribution of Migraine Burden States by Cycle",
+    x = "Treatment Cycle",
+    y = "Percentage of Patients",
+    fill = "Burden State"
+  ) +
+  theme_light()
+
+```
+
+```{r}
+stopifnot(
+  "long_task3" %in% ls(),
+  all(c("SUBJECT_ID", "CYCLE", "MONTH", "MMDs") %in% names(long_task3))
+)
+
